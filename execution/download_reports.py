@@ -612,10 +612,54 @@ def _set_end_date_today(page: Page, value: str | None = None) -> str:
     Axon report screens are not consistent about date input markup, so this
     prefers fields labeled/named like end/to dates and falls back to the last
     visible date-like input on the page.
+
+    Retries like _select_report_format does: some accounts (e.g. a freshly
+    admin-provisioned Axon login) render the report screen more slowly, or
+    with an extra interstitial, than the account this was built against --
+    a single immediate snapshot can run before the date field exists and
+    hard-fail with "No visible date input found" even though the field shows
+    up a moment later. Confirmed live: identical steps succeeded every time
+    under one login and failed every time under a newly-added admin login
+    with this exact error, 9s into the report screen.
     """
     display_value = value or datetime.date.today().strftime("%m/%d/%Y")
     iso_value = datetime.datetime.strptime(display_value, "%m/%d/%Y").strftime("%Y-%m-%d")
-    result = page.evaluate(
+    result: dict[str, Any] = {"ok": False, "reason": "not attempted"}
+    for _attempt in range(6):
+        result = _find_and_set_end_date(page, display_value, iso_value)
+        if result.get("ok"):
+            break
+        page.wait_for_timeout(1000)  # let the report screen finish rendering
+    if not result.get("ok"):
+        # DIAGNOSTIC: dump the visible-input DOM so a repeat failure tells us
+        # exactly what's on screen instead of forcing another blind ticket
+        # round-trip -- same convention as preset_debug.txt.
+        try:
+            diag = page.evaluate(
+                """() => Array.from(document.querySelectorAll('input')).map(el => {
+                    const r = el.getBoundingClientRect();
+                    return {
+                        type: el.getAttribute('type') || 'text',
+                        visible: r.width > 0 && r.height > 0,
+                        value: (el.value || '').slice(0, 40),
+                        aria: el.getAttribute('aria-label') || '',
+                        placeholder: el.getAttribute('placeholder') || '',
+                        name: el.getAttribute('name') || '',
+                        id: el.id || '',
+                    };
+                }).slice(0, 60)"""
+            )
+            dbg = _session_state_path().parent / "date_field_debug.txt"
+            with dbg.open("a", encoding="utf-8") as _f:
+                _f.write(f"--- {datetime.datetime.utcnow().isoformat()}Z ---\n{json.dumps(diag)[:6000]}\n")
+        except Exception:
+            pass
+        raise RuntimeError(f"Could not set report end date: {result.get('reason')}")
+    return str(result.get("value", display_value))
+
+
+def _find_and_set_end_date(page: Page, display_value: str, iso_value: str) -> dict[str, Any]:
+    return page.evaluate(
         """({displayValue, isoValue}) => {
             const visible = (el) => {
                 const style = window.getComputedStyle(el);
@@ -679,9 +723,6 @@ def _set_end_date_today(page: Page, value: str | None = None) -> str:
         }""",
         {"displayValue": display_value, "isoValue": iso_value},
     )
-    if not result.get("ok"):
-        raise RuntimeError(f"Could not set report end date: {result.get('reason')}")
-    return str(result.get("value", display_value))
 
 
 def run_step(page: Page, step: dict[str, Any]) -> None:

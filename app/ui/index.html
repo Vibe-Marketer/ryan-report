@@ -663,6 +663,21 @@
   </div>
 </div>
 
+<!-- Wrong File Dialog -->
+<div id="wrong-file-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:100; align-items:center; justify-content:center;">
+  <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:28px 32px; max-width:460px; width:90%; text-align:center;">
+    <div style="font-size:32px; margin-bottom:12px;">&#9888;&#65039;</div>
+    <h3 style="font-size:17px; font-weight:600; margin-bottom:6px;">This Doesn't Look Like Your Ryan Moves File</h3>
+    <p style="font-size:13px; color:var(--text-dim); margin-bottom:8px;" id="wrong-file-path"></p>
+    <p style="font-size:13px; color:var(--text-dim); margin-bottom:20px;">This is normally the "2026 RYAN MOVES" workbook -- not a report you downloaded. If this was picked by accident, the report will re-list orders you've already gotten instead of just new ones. Browse for the correct file, or continue if this is really the one you want.</p>
+    <div style="display:flex; flex-direction:column; gap:10px;">
+      <button class="btn btn-primary" style="justify-content:center;" onclick="wrongFileBrowse()">Browse for the Correct File</button>
+      <button class="btn btn-secondary" style="justify-content:center;" onclick="submitWrongFile('use')">This Is Correct, Continue</button>
+      <button class="btn btn-secondary" style="justify-content:center; color:var(--text-dim);" onclick="submitWrongFile('cancel')">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <!-- Support panel -->
 <div class="support-panel" id="support-panel">
   <strong>Contact Support:</strong>
@@ -1200,6 +1215,24 @@
   function submitMissingFile(action) {
     document.getElementById('missing-file-overlay').style.display = 'none';
     if (missingFileResolve) { missingFileResolve(action); missingFileResolve = null; }
+  }
+
+  let wrongFileResolve = null;
+  function showWrongFile(path) {
+    document.getElementById('wrong-file-path').textContent = path;
+    document.getElementById('wrong-file-overlay').style.display = 'flex';
+    return new Promise(resolve => { wrongFileResolve = resolve; });
+  }
+  async function wrongFileBrowse() {
+    const path = await window.pywebview.api.pick_file();
+    if (path) {
+      document.getElementById('wrong-file-overlay').style.display = 'none';
+      if (wrongFileResolve) { wrongFileResolve(path); wrongFileResolve = null; }
+    }
+  }
+  function submitWrongFile(action) {
+    document.getElementById('wrong-file-overlay').style.display = 'none';
+    if (wrongFileResolve) { wrongFileResolve(action); wrongFileResolve = null; }
   }
 
   // ============================================================

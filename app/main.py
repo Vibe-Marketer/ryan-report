@@ -9,6 +9,7 @@ import datetime
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 import threading
@@ -316,6 +317,22 @@ def _remove_legacy_bundled_configs() -> None:
             pass
 
 
+# One-off downloaded report snapshots are named like the "New RYAN" report
+# export itself: "New RYAN 2026-06-24 142013.csv". The canonical accumulator
+# workbook is always named with "RYAN MOVES" in it (e.g. "2026 RYAN MOVES -
+# Copy.xlsx"). A historical_ryan path matching the download-snapshot pattern,
+# or simply missing "RYAN MOVES" in its name, is almost certainly the wrong
+# file picked by accident (see the 2026-07-27 ticket).
+_DOWNLOAD_SNAPSHOT_RE = re.compile(r"New RYAN \d{4}-\d{2}-\d{2}", re.IGNORECASE)
+
+
+def _looks_like_canonical_workbook(path: Path) -> bool:
+    name = path.name
+    if _DOWNLOAD_SNAPSHOT_RE.search(name):
+        return False
+    return "ryan moves" in name.lower()
+
+
 # ---------------------------------------------------------------------------
 # Pipeline API -- exposed to the webview JS layer.
 # ---------------------------------------------------------------------------
@@ -388,6 +405,41 @@ class PipelineAPI:
         self._missing_file_result = result
         if hasattr(self, "_missing_file_event"):
             self._missing_file_event.set()
+        return "ok"
+
+    # -- Wrong file bridge --
+    #
+    # Root cause of the 2026-07-27 "all my customers, not just Ryan" ticket:
+    # historical_ryan had silently drifted to a one-off downloaded snapshot
+    # ('...\\Desktop\\Ryan AI Equip\\New RYAN 2026-06-24 142013.csv', picked
+    # once via the missing-file browse dialog) instead of the real canonical
+    # accumulator ('...\\Catom Trucking Shared Files\\2026 RYAN MOVES -
+    # Copy.xlsx'). That stray file doesn't persist (source CSVs get deleted
+    # after every run), so every build afterward silently ran with NO order
+    # history to dedupe against and re-emitted everything it had ever seen.
+    # The only trace was a scrollable [WARN] log line. This surfaces the same
+    # class of mistake as a blocking popup at the moment historical_ryan is
+    # resolved, instead of letting it run silently for a month.
+
+    def _request_wrong_file_confirmation(self, path: str) -> str:
+        """Ask the UI to confirm an unusual-looking historical file. Blocks
+        the pipeline thread. Returns: 'use', a new file path, or 'cancel'."""
+        if not self._window:
+            return "use"
+        self._wrong_file_result: str | None = None
+        self._wrong_file_event = threading.Event()
+        import json as _json
+        self._window.evaluate_js(
+            f"showWrongFile({_json.dumps(path)}).then(r => window.pywebview.api.submit_wrong_file(r))"
+        )
+        self._wrong_file_event.wait(timeout=300)
+        return (self._wrong_file_result or "cancel").strip()
+
+    def submit_wrong_file(self, result: str) -> str:
+        """Called from JS with 'use', a file path, or 'cancel'."""
+        self._wrong_file_result = result
+        if hasattr(self, "_wrong_file_event"):
+            self._wrong_file_event.set()
         return "ok"
 
     # -- Config helpers --
@@ -992,6 +1044,30 @@ class PipelineAPI:
                         cfg["historical_ryan"] = historical
                         self.save_config(cfg)
                         self._log(f"[INFO] Updated historical file: {Path(historical).name}")
+
+                # The file exists but doesn't look like the canonical
+                # accumulator (e.g. a one-off downloaded snapshot picked by
+                # accident) -- confirm with the user instead of silently
+                # running for months with no real order history to dedupe
+                # against. See the 2026-07-27 "all my customers" ticket.
+                if historical and Path(historical).exists() and not _looks_like_canonical_workbook(Path(historical)):
+                    if cfg.get("historical_ryan_confirmed_unusual") != historical:
+                        result = self._request_wrong_file_confirmation(historical)
+                        if result == "cancel":
+                            self._log("[INFO] Build cancelled -- historical file did not look right.")
+                            return
+                        elif result == "use":
+                            self._log(f"[INFO] Confirmed unusual historical file: {Path(historical).name}")
+                            cfg["historical_ryan_confirmed_unusual"] = historical
+                            self.save_config(cfg)
+                        else:
+                            # User picked a different (correct) file path
+                            historical = result
+                            cfg["historical_ryan"] = historical
+                            cfg.pop("historical_ryan_confirmed_unusual", None)
+                            self.save_config(cfg)
+                            self._log(f"[INFO] Updated historical file: {Path(historical).name}")
+
                 fresh_output = str(Path(dl_dir) / "generated-ryan-report-latest-new-only.csv")
                 append_output = str(Path(dl_dir) / "append-ryan-report-latest.csv")
 
